@@ -442,43 +442,33 @@ export async function fetchAccount(
   };
 }
 export function estimateCost(d: StudioDraft, a: Account | null) {
-  const s = d.perModel[d.model],
-    g = d.guidance,
-    pixels =
-      g.action === "infill"
-        ? 1048576
-        : effectiveSize(s.width, s.height).width *
-          effectiveSize(s.width, s.height).height,
-    ref = d.model === "V5_FULL" ? "none" : g.referenceMode,
-    free =
-      a?.active &&
-      a.tier >= 3 &&
-      s.count === 1 &&
-      pixels <= 1048576 &&
-      s.steps <= 28 &&
-      g.action !== "img2img" &&
-      ref === "none" &&
-      (d.model !== "V5_FULL" || (a.percent !== null && !a.exhausted));
-  let n =
-    Math.max(
-      2,
-      Math.ceil(
-        Math.ceil(
-          2.951823174884865e-6 * Math.max(65536, pixels) +
-            5.753298233447344e-7 * Math.max(65536, pixels) * s.steps,
-        ) * (d.model === "V5_FULL" ? 1.5 : 1),
-      ),
-    ) * s.count;
-  if (free) n = 0;
-  if (ref === "precise" && g.precise) n += 5 * s.count;
-  if (ref === "vibe") n += Math.max(0, g.vibes.length - 4) * 2 * s.count;
+  const s = d.perModel[d.model];
+  const g = d.guidance;
+  const isV5 = d.model === "V5_FULL";
+  const size = effectiveSize(s.width, s.height);
+  const pixels = g.action === "infill" ? 1048576 : size.width * size.height;
+  const pricedPixels = Math.max(65536, pixels);
+  const ref = isV5 ? "none" : g.referenceMode;
+  const free =
+    a?.active &&
+    a.tier >= 3 &&
+    pixels <= 1048576 &&
+    s.steps <= 28 &&
+    (!isV5 || (a.percent !== null && !a.exhausted));
+  const strength =
+    g.action === "infill" ? g.inpaintStrength : g.action === "img2img" ? g.strength : 1;
+  const base = Math.ceil(
+    2.951823174884865e-6 * pricedPixels +
+      5.753298233447344e-7 * pricedPixels * s.steps,
+  );
+  const perImage = Math.max(2, Math.ceil(base * (isV5 ? 1.5 : 1) * strength));
+  const paidImages = s.count - (free ? 1 : 0);
+  const referenceFees = ref === "precise" && g.precise ? 5 * s.count : 0;
+  const vibeFees = ref === "vibe" ? Math.max(0, g.vibes.length - 4) * 2 * s.count : 0;
+  const anlas = perImage * paidImages + referenceFees + vibeFees;
   return {
-    anlas: n,
-    label: free
-      ? d.model === "V5_FULL"
-        ? "约 1 次 V5 额度"
-        : "Opus 免费"
-      : `${n} Anlas`,
+    anlas,
+    label: anlas > 0 ? `${anlas} Anlas` : isV5 ? "约 1 次 V5 额度" : "Opus 免费",
     vibe: ref === "vibe",
   };
 }

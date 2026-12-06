@@ -9,7 +9,7 @@ import {
   samplersFor,
   compatibleSampler,
 } from "../src/domain/imageCapabilities";
-import { buildRequest } from "../src/api/novelai";
+import { buildRequest, estimateCost } from "../src/api/novelai";
 import {
   db,
   state,
@@ -32,6 +32,26 @@ const check = (v: unknown, m: string) => {
 export async function runAdvancedRegression() {
   const passed: string[] = [];
   const original = draftDefaults("negative");
+  const opus = { anlas: 1000, tier: 3, active: true, percent: 50, exhausted: false };
+  for (const model of ["V4_5_FULL", "V5_FULL"] as const) {
+    const draft = structuredClone(original);
+    draft.model = model;
+    const settings = draft.perModel[model];
+    Object.assign(settings, { width: 1024, height: 1024, steps: 28, count: 1 });
+    Object.assign(draft.guidance, { action: "img2img", strength: 0.5 });
+    const paidPrice = model === "V5_FULL" ? 15 : 10;
+    check(estimateCost(draft, opus).anlas === 0, "Opus Img2Img includes one free image");
+    check(estimateCost(draft, null).anlas === paidPrice, "paid Img2Img uses strength");
+    settings.count = 2;
+    check(estimateCost(draft, opus).anlas === paidPrice, "Opus batch prices remaining images");
+    settings.count = 1;
+    if (model === "V5_FULL") {
+      check(estimateCost(draft, { ...opus, exhausted: true }).anlas === paidPrice, "exhausted V5 is paid");
+    }
+    settings.steps = 29;
+    check(estimateCost(draft, opus).anlas > 0, "29-step Img2Img is paid");
+  }
+  passed.push("Opus Img2Img pricing, strength and batch billing");
   const profile = {
     model: "V5_FULL" as const,
     sampler: "k_dpmpp_2m_sde",
