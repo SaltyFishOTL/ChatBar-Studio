@@ -27,3 +27,7 @@ Coverage: four stealth signatures, compressed/uncompressed payloads, damaged hea
 ## 画风负面词离线回归
 
 `node tools/test-style-negatives.mjs` 使用相同浏览器环境变量与合成卡片，拦截预置资源及外部请求。覆盖保存的默认值、新旧卡片、两个选卡入口、现有清空按钮、撤销/重做、刷新持久化、卡片编辑、导入导出与备份，以及 V4.5/V5 请求负面词。
+
+## 重绘离线回归
+
+运行 `npm run dev -- --host 127.0.0.1 --port 41897 --strictPort`，用临时浏览器配置打开 `http://127.0.0.1:41897/tests/inpaint-regression.html`。测试写入该端口的 IndexedDB 草稿。页面输出测试结果，覆盖自动聚焦、图边提示及擦除恢复、分散提示、切换保留蒙版、普通重绘整图请求和重新打开。使用合成图片，拦截外部请求。

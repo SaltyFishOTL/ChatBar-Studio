@@ -114,6 +114,17 @@ export function validateManifest(m: any) {
       for (const k of ["x", "y", "width", "height"]) num(g.focus[k], k);
       if (g.focus.context != null) num(g.focus.context, "context");
     }
+    if (g.inpaintMode != null && !["auto", "manual", "standard"].includes(g.inpaintMode))
+      throw Error("重绘模式无效");
+    if (g.focusContext != null) num(g.focusContext, "聚焦上下文");
+    if (g.baseSize != null) {
+      obj(g.baseSize, "重绘基图尺寸");
+      for (const key of ["width", "height"]) {
+        num(g.baseSize[key], key);
+        if (!Number.isInteger(g.baseSize[key]) || g.baseSize[key] <= 0)
+          throw Error("重绘基图尺寸无效");
+      }
+    }
     for (const r of list(g.vibes, "Vibe")) {
       obj(r, "Vibe");
       str(r.asset, "Vibe 图片");

@@ -17,7 +17,7 @@ export function useInpaintCanvas(draft: StudioDraft) {
     setState({});
     if (draft.guidance.action !== "infill") return;
     if (!draft.guidance.base) {
-      setState({ error: "请先设置聚焦重绘基图" });
+      setState({ error: "请先设置重绘基图" });
       return;
     }
     assetBlob(draft.guidance.base)
@@ -141,13 +141,13 @@ export function SizeEditor({
         )}
         {inpaint && (
           <p className={source.error ? "error" : "muted"}>
-            {source.error || "聚焦重绘保留原图尺寸；上方宽高用于普通生图。"}
+            {source.error || "重绘保留原图尺寸。上方宽高用于其他生图模式。"}
           </p>
         )}
         {preview && (
           <>
             <p>
-              {inpaint ? "聚焦重绘最终画布" : "最终尺寸"} · {label}
+              {inpaint ? "重绘最终画布" : "最终尺寸"} · {label}
             </p>
             <RatioPreview size={preview} label={`最终生图比例预览：${label}`} />
           </>

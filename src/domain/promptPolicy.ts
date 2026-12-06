@@ -4,6 +4,7 @@ import {
   type ImageModel,
   type Character,
 } from "./types";
+import { inpaintMode } from "./inpaint";
 export const joinPrompt = (...parts: string[]) =>
   parts
     .map((s) => s.trim())
@@ -153,8 +154,11 @@ export function validateDraft(d: StudioDraft) {
     throw Error("请导入氛围参考图片");
   if (d.guidance.action !== "generate" && !d.guidance.base)
     throw Error("缺少基图");
-  if (d.guidance.action === "infill" && !d.guidance.focus)
-    throw Error("请先选择局部重绘区域");
+  if (d.guidance.action === "infill") {
+    const mode = inpaintMode(d.guidance);
+    if (mode !== "manual" && !d.guidance.mask) throw Error("请先涂抹重绘范围");
+    if (mode !== "standard" && !d.guidance.focus) throw Error("请先设置有效聚焦区域，或切换普通重绘");
+  }
 }
 const heading = /^【(画风|基础|补充|角色 ([1-9]\d*))】$/;
 export function copyPositive(d: StudioDraft, ignoreStyle: boolean) {

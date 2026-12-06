@@ -1,3 +1,6 @@
+import { fullInpaintSize } from "../domain/inpaint";
+import { focusPreviewSize } from "../domain/studioControls";
+
 type Pixels = { width: number; height: number; data: Uint8ClampedArray };
 const clamp = (v: number, min: number, max: number) =>
   Math.max(min, Math.min(max, v));
@@ -125,30 +128,11 @@ self.onmessage = async ({ data: { id, type, payload: p } }) => {
       return;
     }
     if (type === "focus") {
-      const base = await read(p.base),
-        f = p.focus,
-        context = p.context ?? 96;
-      if (
-        context < 32 ||
-        context > 96 ||
-        f.width <= 2 * context ||
-        f.height <= 2 * context ||
-        f.width * f.height > 589824 ||
-        f.x < 0 ||
-        f.y < 0 ||
-        f.x + f.width > base.width ||
-        f.y + f.height > base.height
-      )
-        throw Error(
-          "聚焦区域需大于两倍 Minimum Context，面积不超过 589,824 像素，且位于基图内",
-        );
-      const scale = Math.sqrt(1048576 / (f.width * f.height)),
-        width = Math.max(64, Math.floor(Math.floor(f.width * scale) / 64) * 64),
-        height = Math.max(
-          64,
-          Math.floor(Math.floor(f.height * scale) / 64) * 64,
-        ),
-        lw = width / 8,
+      const base = await read(p.base);
+      const f = p.focus ?? { x: 0, y: 0, width: base.width, height: base.height };
+      const context = p.focus ? (f.context ?? 96) : 0;
+      const { width, height } = p.focus ? focusPreviewSize(base, f) : fullInpaintSize(base);
+      const lw = width / 8,
         lh = height / 8;
       const originalMask = p.mask ? await read(p.mask) : null;
       if (
@@ -176,6 +160,7 @@ self.onmessage = async ({ data: { id, type, payload: p } }) => {
             painted = true;
             break;
           }
+      if (!painted && (!p.focus || !p.allowUnpainted)) throw Error("请先涂抹重绘范围");
       const latent = new Uint8Array(lw * lh);
       for (let y = 0; y < lh; y++)
         for (let x = 0; x < lw; x++) {
@@ -190,6 +175,7 @@ self.onmessage = async ({ data: { id, type, payload: p } }) => {
               ? 255
               : 0;
         }
+      if (!latent.some(Boolean)) throw Error("涂抹范围太细，重绘采样后没有有效像素");
       const expanded = new Uint8ClampedArray(width * height * 4),
         dilated = new Uint8Array(lw * lh);
       for (let y = 0; y < lh; y++)
@@ -228,6 +214,7 @@ self.onmessage = async ({ data: { id, type, payload: p } }) => {
           value: {
             width,
             height,
+            crop: f,
             image: await encode(resize(crop(base, f), width, height)),
             mask: await encode({ width, height, data: expanded }),
             alpha,

@@ -9,6 +9,7 @@ import {
   type StudioDraft,
   type Account,
   type Settings,
+  type Focus,
 } from "../domain/types";
 import {
   normalizedPrompt,
@@ -28,7 +29,8 @@ import {
 } from "../domain/images";
 import { directFetch, endpoint, checkResponse, pause } from "./http";
 import { raster } from "../data/raster";
-import { normalizePosition } from "../domain/studioControls";
+import { normalizePosition, focusPreviewSize } from "../domain/studioControls";
+import { fullInpaintSize, inpaintMode } from "../domain/inpaint";
 export type GenerationProgress = {
   message: string;
   preview?: Blob;
@@ -97,20 +99,21 @@ export async function prepareGuidance(
     p.noise = g.noise;
   }
   if (g.action === "infill") {
-    if (!g.focus) throw Error("局部重绘需要焦点区域");
-    const source = await assetBlob(g.base),
-      f = g.focus;
+    const mode = inpaintMode(g);
+    if (mode !== "standard" && !g.focus) throw Error("局部重绘需要有效聚焦区域");
+    const source = await assetBlob(g.base);
     const prepared = await raster<{
       width: number;
       height: number;
       image: Blob;
       mask: Blob;
       alpha: Uint8Array;
+      crop: Focus;
     }>("focus", {
       base: source,
       mask: g.mask ? await assetBlob(g.mask) : null,
-      focus: f,
-      context: f.context ?? 96,
+      focus: mode === "standard" ? undefined : g.focus,
+      allowUnpainted: mode === "manual",
     });
     size.width = prepared.width;
     size.height = prepared.height;
@@ -128,7 +131,7 @@ export async function prepareGuidance(
         await raster<Blob>("compose", {
           base: source,
           patch: output,
-          focus: f,
+          focus: prepared.crop,
           width: prepared.width,
           height: prepared.height,
           alpha: prepared.alpha,
@@ -445,8 +448,13 @@ export function estimateCost(d: StudioDraft, a: Account | null) {
   const s = d.perModel[d.model];
   const g = d.guidance;
   const isV5 = d.model === "V5_FULL";
-  const size = effectiveSize(s.width, s.height);
-  const pixels = g.action === "infill" ? 1048576 : size.width * size.height;
+  let size = effectiveSize(s.width, s.height);
+  if (g.action === "infill") {
+    if (inpaintMode(g) === "standard") size = g.baseSize ? fullInpaintSize(g.baseSize) : size;
+    else if (g.baseSize && g.focus) size = focusPreviewSize(g.baseSize, g.focus);
+    else size = { width: 1024, height: 1024 };
+  }
+  const pixels = size.width * size.height;
   const pricedPixels = Math.max(65536, pixels);
   const ref = isV5 ? "none" : g.referenceMode;
   const free =

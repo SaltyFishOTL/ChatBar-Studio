@@ -11,8 +11,9 @@ import {
   textChunk,
   fromBase64,
   normalizeImage,
+  dimensions,
 } from "./images";
-import { putAsset } from "../data/db";
+import { assetBlob, putAsset } from "../data/db";
 import { stripImageMetadata } from "./imagePrivacy";
 import { MODELS, type StudioDraft } from "./types";
 import { activeCharacters } from "./promptPolicy";
@@ -216,6 +217,11 @@ export async function importMetadata(
     g.mask = p.mask ? await asset(p.mask) : "";
     g.action = p.mask ? "infill" : "img2img";
     delete g.focus;
+    delete g.baseSize;
+    if (p.mask) {
+      g.inpaintMode = "standard";
+      g.baseSize = await dimensions(await assetBlob(g.base));
+    }
   }
   for (const [field, key] of [
     ["strength", "strength"],

@@ -12,23 +12,25 @@ import {
 import { assetBlob, putAsset } from "../data/db";
 import { normalizeImage, canvasBlob, canvas } from "../domain/images";
 import type { Guidance as GuidanceData, Focus } from "../domain/types";
+import { automaticFocus, inpaintMode, type MaskBounds } from "../domain/inpaint";
 type Snapshot = { g: GuidanceData; mask: string };
 export function GuidanceEditor({ onClose }: { onClose: () => void }) {
   const s = useStudio(),
     [g, setG] = useState(() => structuredClone(s.draft.guidance)),
     [tab, setTab] = useState("base"),
-    [tool, setTool] = useState("focus"),
+    [tool, setTool] = useState("brush"),
     [brush, setBrush] = useState(40),
     [zoom, setZoom] = useState(1),
     [pan, setPan] = useState({ x: 0, y: 0 }),
     [size, setSize] = useState({ width: 1, height: 1 }),
     [ready, setReady] = useState(false),
+    [maskBounds, setMaskBounds] = useState<MaskBounds | null>(null),
     [version, setVersion] = useState(0),
     [saving, setSaving] = useState(false);
   const baseCanvas = useRef<HTMLCanvasElement>(null),
     overlay = useRef<HTMLCanvasElement>(null),
     mask = useRef<HTMLCanvasElement>(canvas(1, 1)),
-    painted = useRef(false),
+    redrawFrame = useRef(0),
     stage = useRef<HTMLDivElement>(null),
     timeline = useRef<Snapshot[]>([]),
     future = useRef<Snapshot[]>([]),
@@ -47,6 +49,10 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
       cy: number;
       pan: { x: number; y: number };
     } | null>(null);
+  const mode = inpaintMode(g);
+  const context = g.focusContext ?? g.focus?.context ?? 96;
+  const auto = mode === "auto" ? automaticFocus(maskBounds, size, context) : {};
+  const visibleFocus = mode === "manual" ? g.focus : auto.focus;
   const snapshot = (): Snapshot => ({
     g: structuredClone(g),
     mask: mask.current.toDataURL(),
@@ -59,20 +65,42 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
   };
   const redraw = () => {
     const out = overlay.current;
-    if (!out) return;
-    out.width = mask.current.width;
-    out.height = mask.current.height;
+    if (!out) return null;
+    const { width, height } = mask.current;
+    if (out.width !== width) out.width = width;
+    if (out.height !== height) out.height = height;
     const src = mask.current
       .getContext("2d")!
       .getImageData(0, 0, out.width, out.height);
+    let left = width, top = height, right = 0, bottom = 0;
     for (let i = 0; i < src.data.length; i += 4) {
-      const yes = src.data[i] > 155;
+      const yes = src.data[i + 3] > 155 &&
+        (src.data[i] + src.data[i + 1] + src.data[i + 2]) / 3 > 155;
+      if (yes) {
+        const pixel = i / 4;
+        const x = pixel % width;
+        const y = Math.floor(pixel / width);
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x + 1);
+        bottom = y + 1;
+      }
       src.data[i] = 70;
       src.data[i + 1] = 130;
       src.data[i + 2] = 255;
       src.data[i + 3] = yes ? 95 : 0;
     }
     out.getContext("2d")!.putImageData(src, 0, 0);
+    const bounds = right > left ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+    setMaskBounds((previous) => previous?.x === bounds?.x && previous?.y === bounds?.y &&
+      previous?.width === bounds?.width && previous?.height === bounds?.height ? previous : bounds);
+    return bounds;
+  };
+  const queueRedraw = () => {
+    if (!redrawFrame.current) redrawFrame.current = requestAnimationFrame(() => {
+      redrawFrame.current = 0;
+      redraw();
+    });
   };
   const loadMask = (url: string) =>
     new Promise<void>((resolve, reject) => {
@@ -81,7 +109,6 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
         const ctx = mask.current.getContext("2d")!;
         ctx.clearRect(0, 0, mask.current.width, mask.current.height);
         ctx.drawImage(image, 0, 0);
-        painted.current = true;
         redraw();
         resolve();
       };
@@ -122,7 +149,6 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
       const ctx = mask.current.getContext("2d")!;
       ctx.fillStyle = "black";
       ctx.fillRect(0, 0, mask.current.width, mask.current.height);
-      painted.current = !!g.mask;
       if (g.mask) {
         const m = await createImageBitmap(await assetBlob(g.mask));
         ctx.drawImage(m, 0, 0);
@@ -137,9 +163,22 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
       active = false;
     };
   }, [g.base]);
+  useEffect(() => () => cancelAnimationFrame(redrawFrame.current), []);
+  useEffect(() => {
+    if (mode !== "manual" && tool === "focus") setTool("brush");
+  }, [mode, tool]);
   const change = (fn: (v: GuidanceData) => GuidanceData) => {
     record();
     setG(fn(g));
+  };
+  const changeMode = (next: NonNullable<GuidanceData["inpaintMode"]>) => {
+    change((value) => ({
+      ...value,
+      inpaintMode: next,
+      focus: next === "manual" ? auto.focus ?? value.focus : value.focus,
+    }));
+    if (next === "manual") setTool("focus");
+    else if (tool === "focus") setTool("brush");
   };
   const importSource = async (
     file: File,
@@ -150,8 +189,11 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
         id = await putAsset(blob);
       record();
       if (dest === "base") {
-        setG((v) => ({ ...v, base: id, mask: "", focus: undefined }));
-        painted.current = false;
+        setG((v) => ({
+          ...v, base: id, mask: "", focus: undefined, baseSize: undefined,
+          inpaintMode: mode === "standard" ? mode : "auto",
+        }));
+        setMaskBounds(null);
       } else if (dest === "precise")
         setG((v) => ({ ...v, precise: id, referenceMode: "precise" }));
       else {
@@ -185,8 +227,7 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
     ctx.beginPath();
     ctx.arc(x, y, brush / 2, 0, Math.PI * 2);
     ctx.fill();
-    painted.current = true;
-    redraw();
+    queueRedraw();
   };
   const lastPaint = useRef<{ x: number; y: number } | null>(null);
   const down = (e: PointerEvent) => {
@@ -266,7 +307,7 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
       draw(p.x, p.y);
       return;
     }
-    if (tool === "focus") {
+    if (tool === "focus" && mode === "manual") {
       let left = Math.min(a.x, p.x),
         top = Math.min(a.y, p.y),
         right = Math.max(a.x, p.x),
@@ -292,7 +333,7 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
           y: Math.min(size.height - 8, y),
           width: Math.min(width, size.width - x),
           height: Math.min(height, size.height - y),
-          context: a.focus?.context ?? 96,
+          context,
         },
       }));
     }
@@ -308,9 +349,16 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
     setSaving(true);
     try {
       let next = g;
-      if (painted.current && g.base) {
-        const blob = await canvasBlob(mask.current);
-        next = { ...g, mask: await putAsset(blob) };
+      if (g.base && ready) {
+        const bounds = redraw();
+        const maskId = bounds ? await putAsset(await canvasBlob(mask.current)) : "";
+        next = {
+          ...g,
+          mask: maskId,
+          baseSize: size,
+          inpaintMode: mode,
+          focus: mode === "auto" ? automaticFocus(bounds, size, context).focus : g.focus,
+        };
       }
       s.edit((d) => ({ ...d, guidance: next }));
       onClose();
@@ -408,6 +456,7 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
                 base: "",
                 mask: "",
                 focus: undefined,
+                baseSize: undefined,
                 action: "generate",
               }))
             }
@@ -416,8 +465,13 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
           </Button>
           {g.action === "infill" && (
             <>
-              <select value={tool} onChange={(e) => setTool(e.target.value)}>
-                <option value="focus">选择 / 调整焦点区域</option>
+              <Toggle checked={mode !== "standard"} onChange={(checked) => changeMode(checked ? "auto" : "standard")}
+                label="免费聚焦" />
+              <select aria-label="重绘工具" value={tool} onChange={(e) => {
+                if (e.target.value === "focus" && mode !== "manual") changeMode("manual");
+                else setTool(e.target.value);
+              }}>
+                {mode !== "standard" && <option value="focus">手动框选</option>}
                 <option value="brush">画笔</option>
                 <option value="erase">橡皮</option>
               </select>
@@ -436,9 +490,8 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
                   mask.current
                     .getContext("2d")!
                     .fillRect(0, 0, size.width, size.height);
-                  painted.current = false;
-                  setG((v) => ({ ...v, mask: "", focus: undefined }));
-                  setTool("focus");
+                  setG((v) => ({ ...v, mask: "", focus: undefined, inpaintMode: mode === "standard" ? mode : "auto" }));
+                  setTool("brush");
                   redraw();
                 }}
               >
@@ -467,14 +520,14 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
               className="mask-overlay"
               hidden={g.action !== "infill"}
             />
-            {g.action === "infill" && g.focus && (
+            {g.action === "infill" && visibleFocus && (
               <div
                 className="focus-region"
                 style={{
-                  left: `${(g.focus.x / size.width) * 100}%`,
-                  top: `${(g.focus.y / size.height) * 100}%`,
-                  width: `${(g.focus.width / size.width) * 100}%`,
-                  height: `${(g.focus.height / size.height) * 100}%`,
+                  left: `${(visibleFocus.x / size.width) * 100}%`,
+                  top: `${(visibleFocus.y / size.height) * 100}%`,
+                  width: `${(visibleFocus.width / size.width) * 100}%`,
+                  height: `${(visibleFocus.height / size.height) * 100}%`,
                 }}
               >
                 {tool === "focus" &&
@@ -492,11 +545,20 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
         </div>
         {g.action === "infill" && (
           <>
-            <p className="muted">
-              单指画笔 / 焦点选择；双指缩放平移。区域面积 ≤589,824
-              像素，宽高需大于两倍上下文边界。
-            </p>
-            {g.focus && (
+            <div className="actions">
+              <p className="muted" role="status">
+                {auto.warning ?? (mode === "standard" ? "普通重绘 · 整张画布作为上下文"
+                  : mode === "auto" ? auto.focus ? "已按蒙版自动框选" : "涂抹要重绘的位置，聚焦框自动更新"
+                    : "拖动画布手动框选，双指可缩放平移")}
+              </p>
+              {auto.warning && <Button onClick={() => changeMode("standard")}>切换普通重绘</Button>}
+              {mode === "manual" && <Button onClick={() => changeMode("auto")}>自动框选</Button>}
+            </div>
+            {mode === "auto" && (
+              <NumberField label="最小上下文" value={context} min={32} max={96}
+                onChange={(value) => change((v) => ({ ...v, focusContext: value }))} />
+            )}
+            {mode === "manual" && g.focus && (
               <div className="form-grid">
                 {(["x", "y", "width", "height"] as const).map((k) => (
                   <NumberField
@@ -521,7 +583,8 @@ export function GuidanceEditor({ onClose }: { onClose: () => void }) {
                   onChange={(value) =>
                     change((v) => ({
                       ...v,
-                      focus: { ...v.focus!, context: value },
+                      focus: { ...v.focus!, context: Math.round(value) },
+                      focusContext: Math.round(value),
                     }))
                   }
                 />

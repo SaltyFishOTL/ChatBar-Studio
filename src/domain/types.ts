@@ -73,6 +73,9 @@ export type Guidance = {
   base: string;
   mask: string;
   focus?: Focus;
+  inpaintMode?: "auto" | "manual" | "standard";
+  focusContext?: number;
+  baseSize?: { width: number; height: number };
   strength: number;
   noise: number;
   inpaintStrength: number;

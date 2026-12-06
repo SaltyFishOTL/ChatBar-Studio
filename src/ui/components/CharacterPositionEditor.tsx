@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { StudioDraft } from "../../domain/types";
+import { fullInpaintSize, inpaintMode } from "../../domain/inpaint";
 import {
   normalizePosition,
   evenlyPlaced,
@@ -79,10 +80,12 @@ export function CharacterPositionEditor({
     error = (e as Error).message;
   }
   if (draft.guidance.action === "infill") {
-    error = source.error || (!source.size ? "正在读取聚焦重绘基图…" : "");
+    error = source.error || (!source.size ? "正在读取重绘基图…" : "");
     if (source.size)
       try {
-        size = focusPreviewSize(source.size, draft.guidance.focus);
+        size = inpaintMode(draft.guidance) === "standard"
+          ? fullInpaintSize(source.size)
+          : focusPreviewSize(source.size, draft.guidance.focus);
       } catch (e) {
         error = (e as Error).message;
       }
@@ -162,7 +165,9 @@ export function CharacterPositionEditor({
         </p>
         {draft.guidance.action === "infill" && (
           <p className={error ? "error" : "muted"}>
-            {error || "聚焦重绘：位置相对于选中的聚焦区域，而非整张原图。"}
+            {error || (inpaintMode(draft.guidance) === "standard"
+              ? "角色位置相对于整张基图。"
+              : "角色位置相对于聚焦框。")}
           </p>
         )}
         {draft.guidance.action !== "infill" && error && (
